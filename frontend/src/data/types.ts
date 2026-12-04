@@ -19,6 +19,24 @@ export type ModuleMeta = {
   actionTargets: Record<string, string>
   hold?: { action: string; source: string; match_field: string; source_status: string; message: string } | null
   metrics: string[]
+  /** 是否展示逐周期用量面板（配额模块）。 */
+  usage?: boolean
+}
+
+export type QuotaUsagePeriod = {
+  '台账编号': number
+  '周期': string
+  '周期原始值': string | null
+  '原始剩余额度': string | null
+  '当前可用': number | null
+  '已用额度': number | null
+  '已核对': boolean
+  '核对说明': string | null
+}
+
+export type QuotaUsage = {
+  '配额记录编号': number | null
+  periods: QuotaUsagePeriod[]
 }
 
 export type PageResult = {

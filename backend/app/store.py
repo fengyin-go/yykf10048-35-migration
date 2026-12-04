@@ -1,4 +1,10 @@
-"""Durable module records; a write transaction holds its snapshot through validation."""
+"""Durable module records; a write transaction holds its snapshot through validation.
+
+Besides the v1 JSON module rows (``modules``), the same SQLite file carries the
+v2 quota ledger (``quota_periods`` / ``quota_ledger``).  A transaction can span
+several modules and the v2 tables so a lease registration and its quota
+deduction commit atomically.
+"""
 
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
@@ -7,18 +13,29 @@ import os
 from pathlib import Path
 import sqlite3
 
+from app.quota_ledger import ensure_schema
 from app.seed import SEED_ROWS
 
 
 class Store:
-    def __init__(self):
-        self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
+    def __init__(self, path: str | Path | None = None):
+        self.path = Path(
+            path or os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3")
+        )
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.active = ContextVar("workbench_transaction", default=None)
+        self.active: ContextVar[tuple[sqlite3.Connection, dict[str, list]] | None] = (
+            ContextVar("workbench_transaction", default=None)
+        )
+        self.initialize()
+
+    def initialize(self) -> None:
+        """Create the v1/v2 schema and load the demo rows into an empty database."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
             )
+            ensure_schema(db)
             db.executemany(
                 "INSERT OR IGNORE INTO modules VALUES (?,?)",
                 [
@@ -28,22 +45,50 @@ class Store:
             )
 
     def connect(self):
-        return sqlite3.connect(self.path, timeout=10)
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        return db
+
+    @contextmanager
+    def transaction(self, *modules: str):
+        """Open one immediate write transaction and yield its connection.
+
+        The listed module snapshots are loaded once and written back on a clean
+        exit.  ``store.rows()`` inside the block sees those snapshots, so a
+        service can validate one module and mutate others atomically.  Nested
+        calls join the already-open transaction instead of opening a second one
+        (SQLite would deadlock on the write lock).
+        """
+        active = self.active.get()
+        if active is not None:
+            db, cache = active
+            for module in modules:
+                if module not in cache:
+                    cache[module] = self.read(db, module)
+            yield db
+            return
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            cache = {module: self.read(db, module) for module in modules}
+            token = self.active.set((db, cache))
+            try:
+                yield db
+                for module, records in cache.items():
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(records, ensure_ascii=False), module),
+                    )
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+            finally:
+                self.active.reset(token)
 
     @contextmanager
     def edit(self, module):
-        with closing(self.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
-            try:
-                yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
-            finally:
-                self.active.reset(token)
+        with self.transaction(module):
+            yield
 
     @staticmethod
     def read(db, module):
@@ -58,8 +103,10 @@ class Store:
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, cache = active
+            if module in cache:
+                return cache[module]
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 

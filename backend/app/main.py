@@ -5,14 +5,27 @@
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
+from app.quota_ledger import sync_legacy_quota
 from app.routers import ROUTERS
 from app.store import store
 
-app = FastAPI(title="租约调度网关", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Import the v1 quota rows and legacy lease registrations into the v2
+    # per-period ledger before the first request is served.
+    with store.transaction("quota", "lease"):
+        sync_legacy_quota(store.active.get()[0])
+    yield
+
+
+app = FastAPI(title="租约调度网关", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

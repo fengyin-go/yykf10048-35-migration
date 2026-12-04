@@ -60,6 +60,15 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="meta.usage"
+              class="link"
+              type="button"
+              :data-testid="`usage-${row.id}`"
+              @click="openUsage(row)"
+            >
+              用量
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -86,6 +95,43 @@
       </form>
     </div>
 
+    <div v-if="usageState" class="modal-backdrop" data-testid="usage-modal">
+      <div class="modal">
+        <h3>逐周期配额台账{{ usageName ? `：${usageName}` : '' }}</h3>
+        <p v-if="usageError" class="error-text">{{ usageError }}</p>
+        <table v-else class="data-table">
+          <thead>
+            <tr>
+              <th>台账编号</th>
+              <th>周期</th>
+              <th>周期原始值</th>
+              <th>原始剩余额度</th>
+              <th>当前可用</th>
+              <th>已用额度</th>
+              <th>迁移核对</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="period in usagePeriods" :key="period['台账编号']">
+              <td>{{ period['台账编号'] }}</td>
+              <td>{{ period['周期'] }}</td>
+              <td>{{ period['周期原始值'] ?? '—' }}</td>
+              <td>{{ period['原始剩余额度'] ?? '—' }}</td>
+              <td>{{ period['当前可用'] ?? '—' }}</td>
+              <td>{{ period['已用额度'] ?? '—' }}</td>
+              <td>{{ period['已核对'] ? '已核对' : `未通过：${period['核对说明'] ?? '无法解析'}` }}</td>
+            </tr>
+            <tr v-if="!usagePeriods.length">
+              <td colspan="7" class="empty-state">该配额暂无周期记录</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="page-actions">
+          <button class="btn" type="button" data-testid="close-usage" @click="closeUsage">关闭</button>
+        </div>
+      </div>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -100,10 +146,11 @@ import {
   createEntry,
   downloadEntries,
   listEntries,
+  loadQuotaUsage,
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import type { EntryRow, QuotaUsagePeriod } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -115,6 +162,10 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const usageState = ref(false)
+const usageName = ref('')
+const usageError = ref('')
+const usagePeriods = ref<QuotaUsagePeriod[]>([])
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -174,6 +225,23 @@ async function runAction(action: string, row: EntryRow) {
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
   }
+}
+
+async function openUsage(row: EntryRow) {
+  usageState.value = true
+  usageName.value = String(row['配额名称'] ?? '')
+  usageError.value = ''
+  usagePeriods.value = []
+  try {
+    const usage = await loadQuotaUsage(Number(row.id))
+    usagePeriods.value = usage.periods
+  } catch (error) {
+    usageError.value = error instanceof Error ? error.message : '配额用量读取失败'
+  }
+}
+
+function closeUsage() {
+  usageState.value = false
 }
 
 let requestNumber = 0

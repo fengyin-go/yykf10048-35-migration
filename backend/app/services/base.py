@@ -10,11 +10,19 @@ class BaseModuleService:
     MODULE = ""
     ENTITY = ""
     LIST_FIELDS: list[str] = []
+    INPUT_FIELDS: list[str] = []
     REQUIRED_FIELDS: list[str] = []
     STATUS_ORDER: list[str] = []
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    # Extra modules pulled into the same write transaction as a registration.
+    TRANSACTION_MODULES: tuple[str, ...] = ()
+
+    @property
+    def BASE_FIELDS(self) -> list[str]:
+        """Fields copied verbatim from a registration payload."""
+        return self.INPUT_FIELDS or self.LIST_FIELDS
 
     def list_entries(
         self,
@@ -45,24 +53,37 @@ class BaseModuleService:
         return store.find(self.MODULE, entry_id)
 
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
-        with store.edit(self.MODULE):
+        self.last_create_message = None
+        with store.transaction(self.MODULE, *self.TRANSACTION_MODULES):
             return self._create_entry(values)
 
-    def _create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
+    def _new_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
         missing = [
             field for field in self.REQUIRED_FIELDS
             if not str(values.get(field) or "").strip()
         ]
         if missing:
-            return None, missing
+            return None, [f"缺少必填字段：{'、'.join(missing)}"]
         rows = store.rows(self.MODULE)
         entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
-        entry.update({field: values.get(field) for field in self.LIST_FIELDS})
+        # Only copy the declared fields; derived quota/lease fields are added
+        # by the subclass so callers cannot spoof them.
+        entry.update({field: values.get(field) for field in self.BASE_FIELDS})
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False
+        return entry, []
+
+    def _create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
+        entry, problems = self._new_entry(values)
+        if entry is None:
+            return None, problems
+        rows = store.rows(self.MODULE)
         rows.append(entry)
-        self.after_create(entry)
+        problem = self.after_create(entry)
+        if problem:
+            rows.remove(entry)
+            return None, [problem]
         return entry, []
 
     def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:

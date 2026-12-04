@@ -1,6 +1,6 @@
 import { request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import type { ActionResult, EntryRow, OverviewResult, PageResult, QuotaUsage } from '@/data/types'
 
 export { moduleMeta }
 
@@ -61,6 +61,12 @@ export async function downloadEntries(
   anchor.click()
   document.body.removeChild(anchor)
   URL.revokeObjectURL(url)
+}
+
+export async function loadQuotaUsage(id: number): Promise<QuotaUsage> {
+  const response = await request(`/api/quota/${id}/usage`)
+  if (!response.ok) throw new Error('配额用量读取失败')
+  return await response.json()
 }
 
 export async function loadOverview(): Promise<OverviewResult> {

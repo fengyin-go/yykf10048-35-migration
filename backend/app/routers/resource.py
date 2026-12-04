@@ -73,6 +73,19 @@ def export_entries(
     )
 
 
+@router.get("/{module}/{entry_id}/usage", response_model=dict)
+def get_usage(module: str, entry_id: int) -> dict[str, Any]:
+    """按周期查看原始值与实际余额（目前由配额台账提供）。"""
+    service = require_service(module)
+    usage = getattr(service, "usage", None)
+    if usage is None:
+        raise HTTPException(status_code=404, detail=f"{module} 不支持用量查询")
+    result = usage(entry_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"{service.ENTITY} {entry_id} 不存在或已归档")
+    return result
+
+
 @router.get("/{module}/{entry_id}", response_model=dict)
 def get_entry(module: str, entry_id: int) -> dict[str, Any]:
     service = require_service(module)
@@ -85,10 +98,16 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 @router.post("/{module}", response_model=ActionResult)
 def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
-    entry, missing = service.create_entry(payload.values)
-    if missing:
-        return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
-    return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
+    entry, problems = service.create_entry(payload.values)
+    if problems:
+        # The service supplies a complete message when the failure is not a
+        # plain missing-field list (e.g. quota or period validation).
+        message = problems[0]
+        if not message.startswith("缺少必填字段"):
+            message = f"{service.ENTITY}登记未受理：{message}"
+        return ActionResult(ok=False, message=message, entry=None)
+    message = getattr(service, "last_create_message", None)
+    return ActionResult(ok=True, message=message or f"{service.ENTITY}已登记", entry=entry)
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
